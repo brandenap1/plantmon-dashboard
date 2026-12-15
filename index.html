@@ -40,6 +40,8 @@ svg.chart{display:block;width:100%;height:220px}
 svg text{font:13px Manrope,system-ui,sans-serif;fill:var(--soft)}
 textarea{width:100%;min-height:140px;font:14px/1.4 ui-monospace,Menlo,monospace;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 input{font:16px Manrope,system-ui,sans-serif;width:6em;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.auto{display:flex;gap:10px;align-items:center;margin-top:14px;min-height:44px;cursor:pointer}
+.auto input{width:22px;height:22px;accent-color:#fff;flex:none}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
 #log{max-height:180px;overflow:auto;font:13px/1.4 ui-monospace,Menlo,monospace;background:var(--leaf2);padding:10px;border-radius:10px;white-space:pre-wrap;margin:0}
 details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
@@ -55,6 +57,7 @@ details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
     <button class="ghost" id="battNow">Battery now</button>
     <button class="ghost" id="stop" hidden>Stop waiting</button>
   </div>
+  <label class="auto"><input type="checkbox" id="auto"> Keep updating: reconnect at every wake while this page stays open</label>
   <div id="status"></div>
 </div></header>
 
@@ -283,7 +286,9 @@ async function connectWithRetry() {
 }
 
 async function run(withDump) {
+  clearTimeout(autoTimer);
   $('connect').disabled = $('battNow').disabled = true;
+  let ok = false;
   try {
     await pickDevice();
     if (!await connectWithRetry()) { status('Stopped.'); return; }
@@ -299,7 +304,8 @@ async function run(withDump) {
       const p = parseText(lines.join('\n'));
       data = {at: Date.now(), interval: p.interval || 3600, rows: p.rows, battNow};
       save(); render();
-      status(`Loaded ${p.rows.length} readings.`);
+      status(`Loaded ${p.rows.length} readings at ${fmtT(data.at)}.`);
+      ok = true;
     }
   } catch (e) {
     status(e.name === 'NotFoundError' ? 'No device chosen.' : e.message);
@@ -308,9 +314,32 @@ async function run(withDump) {
     try { if (device && device.gatt.connected) device.gatt.disconnect(); } catch (_) {}
     $('connect').disabled = $('battNow').disabled = false;
   }
+  if (withDump && $('auto').checked && device) scheduleNext(ok);
 }
 
-$('connect').onclick = () => run(true);
+// ---- auto-update -------------------------------------------------------------
+// The board sleeps for the logging interval after each wake, so wait most of
+// that time, then start retrying so the connection lands on the next wake.
+let autoTimer = null, wakeLock = null;
+function scheduleNext(ok) {
+  const iv = (data && data.interval || 3600) * 1000;
+  const wait = ok ? Math.max(iv * 0.5, iv - 60000) : 5000;
+  autoTimer = setTimeout(() => run(true), wait);
+  const msg = ok ? `Next update around ${fmtT(Date.now() + iv)}.` : 'Trying again in a few seconds.';
+  status($('status').textContent + ' ' + msg);
+}
+async function keepAwake() {
+  try { if ($('auto').checked && navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.onrelease = () => { wakeLock = null; }; } } catch (e) { log('# wake lock: ' + e.message); }
+}
+$('auto').onchange = () => {
+  try { localStorage.setItem(KEY + '-auto', $('auto').checked ? '1' : ''); } catch (e) {}
+  if ($('auto').checked) { keepAwake(); if (device && !waiting && $('connect').disabled === false) run(true); else if (!device) status('Tap Connect once to choose PlantMon; after that it updates by itself.'); }
+  else { clearTimeout(autoTimer); if (wakeLock) wakeLock.release(); }
+};
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+try { $('auto').checked = !!localStorage.getItem(KEY + '-auto'); } catch (e) {}
+
+$('connect').onclick = () => { keepAwake(); run(true); };
 $('battNow').onclick = () => run(false);
 $('stop').onclick = () => { waiting = false; try { device.gatt.disconnect(); } catch (_) {} };
 
