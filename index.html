@@ -119,14 +119,15 @@ function load() { try { data = JSON.parse(localStorage.getItem(KEY)); } catch (e
 // ---- parsing (shared by Bluetooth and paste) ------------------------------
 const ROW = /(\d+),(\d+),(\d+),(\d+),([fr])\b/;
 function parseText(text) {
-  const rows = []; let interval = null, batt = null;
+  const rows = []; let interval = null, batt = null, sensor = null;
   for (const line of text.split(/\r?\n/)) {
     const m = line.match(ROW);
     if (m) { rows.push({n:+m[1], mv:+m[2], pct:+m[3], bat:+m[4], where:m[5]}); continue; }
     const iv = line.match(/every\s*(\d+)\s*s/); if (iv) interval = +iv[1];
     const b = line.match(/bat\s+(\d+)\s*mV/); if (b) batt = +b[1];
+    const id = line.match(/#\s*(PlantMon-[0-9A-Fa-f]{4})\b/); if (id) sensor = id[1];  // v1.3+ dump header
   }
-  return {rows, interval, batt};
+  return {rows, interval, batt, sensor};
 }
 
 // ---- timing ---------------------------------------------------------------
@@ -168,7 +169,7 @@ function render() {
   const pct = lastPct ? lastPct.pct : null;
   const word = pct == null ? 'not calibrated' : pct < 20 ? 'dry, time to water' : pct < 40 ? 'getting dry' : pct < 80 ? 'moist' : 'wet';
   $('headline').textContent = pct == null ? 'Soil reading not calibrated' : `Soil is ${word}`;
-  $('sub').textContent = `${rows.length} readings, last loaded ${fmtT(data.at)}`;
+  $('sub').textContent = `${data.sensor ? data.sensor + ': ' : ''}${rows.length} readings, last loaded ${fmtT(data.at)}`;
 
   // change over the last 24 h
   const ts = times(); const dayAgo = data.at - 864e5;
@@ -251,12 +252,12 @@ function command(ch, done, ms) {
 async function pickDevice() {
   if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. Use Chrome on Android, or Bluefy on iPhone. Or paste a dump below.');
   if (!device) {
-    device = await navigator.bluetooth.requestDevice({filters: [{name: 'PlantMon'}, {services: [NUS]}], optionalServices: [NUS]});
+    device = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'PlantMon'}, {services: [NUS]}], optionalServices: [NUS]});
     device.addEventListener('gattserverdisconnected', () => log('# disconnected'));
   }
 }
 
-// The sensor only listens for 250 ms per wake (or 30 s after RESET),
+// The sensor only listens for 500 ms per wake (250 ms before v1.3) (or 30 s after RESET),
 // so keep retrying until a connection gets through.
 async function connectWithRetry() {
   waiting = true; $('stop').hidden = false;
@@ -302,7 +303,7 @@ async function run(withDump) {
       status('Downloading log…');
       const lines = await command('d', l => l === '# end', 60000);
       const p = parseText(lines.join('\n'));
-      data = {at: Date.now(), interval: p.interval || 3600, rows: p.rows, battNow};
+      data = {at: Date.now(), interval: p.interval || 3600, rows: p.rows, battNow, sensor: p.sensor || (device.name !== 'PlantMon' ? device.name : null)};
       save(); render();
       status(`Loaded ${p.rows.length} readings at ${fmtT(data.at)}.`);
       ok = true;
@@ -349,7 +350,7 @@ $('doPaste').onclick = () => {
   if (!p.rows.length) { status('No rows found in the pasted text.'); return; }
   const iv = p.interval || Math.max(6, +$('interval').value * 60 || 3600);
   if (p.interval) $('interval').value = +(p.interval / 60).toFixed(2);
-  data = {at: Date.now(), interval: iv, rows: p.rows, battNow: p.batt};
+  data = {at: Date.now(), interval: iv, rows: p.rows, battNow: p.batt, sensor: p.sensor};
   save(); render(); status(`Plotted ${p.rows.length} pasted readings.`);
 };
 $('demo').onclick = () => {
