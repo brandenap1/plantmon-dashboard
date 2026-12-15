@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlantMon dashboard</title>
+<meta name="claude:search" content="A phone dashboard for a Bluetooth soil moisture sensor. Connect to the sensor over Web Bluetooth, or paste a log dump, and see soil moisture and battery voltage plotted over time with the latest readings and a battery life estimate. Green and soil-brown plant monitoring page, like a small garden sensor app.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d1a12);--ink:light-dark(#13261a,#e6f2e9);--soft:light-dark(#5a6e60,#9fb7a6);
+--leaf:#1f6b3a;--leaf2:light-dark(#e7f3ea,#15291c);--soil:light-dark(#6b4a2f,#c79a72);
+--water:light-dark(#1769c2,#5aa8ff);--warn:light-dark(#b3261e,#ff7a6e);--line:light-dark(#dbe5dd,#24392b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--leaf);color:#fff;padding:20px 16px 26px}
+.wrap{max-width:1000px;margin:0 auto;padding:0 16px}
+header .wrap{padding:0}
+h1{font-size:clamp(30px,7vw,44px);line-height:1.05;margin:0 0 6px;font-weight:800}
+header p{margin:0;opacity:.85}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+button{font:600 16px Manrope,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:12px;border:2px solid transparent;cursor:pointer}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid var(--water);outline-offset:2px}
+.primary{background:#fff;color:var(--leaf)}
+.ghost{background:transparent;color:#fff;border-color:rgba(255,255,255,.6)}
+.plain{background:var(--leaf2);color:var(--ink)}
+button:disabled{opacity:.5;cursor:default}
+#status{margin-top:14px;font-weight:600;min-height:1.5em}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line);border-bottom:1px solid var(--line)}
+.fig{background:var(--bg);padding:16px}
+.fig b{display:block;font-size:34px;line-height:1.1;font-weight:800}
+.fig span{color:var(--soft);font-size:14px}
+.fig.m b{color:var(--water)}.fig.low b{color:var(--warn)}
+section{padding:22px 0;border-bottom:1px solid var(--line)}
+h2{font-size:20px;margin:0 0 4px}
+.note{color:var(--soft);font-size:14px;margin:0 0 10px}
+svg.chart{display:block;width:100%;height:220px}
+svg text{font:13px Manrope,system-ui,sans-serif;fill:var(--soft)}
+textarea{width:100%;min-height:140px;font:14px/1.4 ui-monospace,Menlo,monospace;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input{font:16px Manrope,system-ui,sans-serif;width:6em;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+#log{max-height:180px;overflow:auto;font:13px/1.4 ui-monospace,Menlo,monospace;background:var(--leaf2);padding:10px;border-radius:10px;white-space:pre-wrap;margin:0}
+details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.empty{color:var(--soft);padding:30px 0;text-align:center}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1 id="headline">PlantMon</h1>
+  <p id="sub">Connect to the sensor to load its log.</p>
+  <div class="bar">
+    <button class="primary" id="connect">Connect to PlantMon</button>
+    <button class="ghost" id="battNow">Battery now</button>
+    <button class="ghost" id="stop" hidden>Stop waiting</button>
+  </div>
+  <div id="status"></div>
+</div></header>
+
+<div class="figs" id="figs"></div>
+
+<div class="wrap">
+  <section>
+    <h2>Soil moisture</h2>
+    <p class="note" id="mNote">Percent, from the calibration in the firmware (dry air 0 %, water 100 %).</p>
+    <svg class="chart" id="cM"></svg>
+  </section>
+  <section>
+    <h2>Battery</h2>
+    <p class="note">Volts. Dashed lines: LOW at 3.5 V, cutoff at 3.3 V.</p>
+    <svg class="chart" id="cB"></svg>
+  </section>
+  <section>
+    <details id="pasteBox">
+      <summary>Paste a dump instead</summary>
+      <p class="note">For browsers without Bluetooth: send <code>d</code> in nRF Toolbox, copy the log, and paste it here. Rows look like <code>12,1032,11,4120,f</code>.</p>
+      <textarea id="paste" placeholder="# n,mV,pct,bat,f/r&#10;0,1032,11,3790,f&#10;..."></textarea>
+      <div class="row">
+        <label for="interval">Minutes between rows</label><input id="interval" type="number" min="0.1" step="any" value="60">
+        <button class="plain" id="doPaste">Plot it</button>
+        <button class="plain" id="demo">Show sample data</button>
+      </div>
+    </details>
+  </section>
+  <section>
+    <div class="row" style="margin-top:0">
+      <button class="plain" id="copy">Copy CSV</button>
+      <button class="plain" id="dl">Download CSV</button>
+      <button class="plain" id="clear">Forget saved data</button>
+    </div>
+    <details style="margin-top:10px"><summary>Bluetooth log</summary><pre id="log"></pre></details>
+    <p class="note" style="margin-top:12px">Times are estimated: the sensor stores no clock, so the newest row is placed at the moment of download and earlier rows are spaced by the logging interval. Data is kept in this browser only.</p>
+  </section>
+</div>
+
+<script>
+{
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const KEY = 'plantmon-dump-v1';
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+let data = null;          // {at, interval, rows:[{n,mv,pct,bat,where}], battNow}
+let device = null, rxChar = null, txChar = null, waiting = false;
+let buf = '', lineHandler = null;
+
+const log = s => { const l = $('log'); l.textContent += s + '\n'; l.scrollTop = l.scrollHeight; };
+const status = s => { $('status').textContent = s; };
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} }
+function load() { try { data = JSON.parse(localStorage.getItem(KEY)); } catch (e) { data = null; } }
+
+// ---- parsing (shared by Bluetooth and paste) ------------------------------
+const ROW = /(\d+),(\d+),(\d+),(\d+),([fr])\b/;
+function parseText(text) {
+  const rows = []; let interval = null, batt = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(ROW);
+    if (m) { rows.push({n:+m[1], mv:+m[2], pct:+m[3], bat:+m[4], where:m[5]}); continue; }
+    const iv = line.match(/every\s*(\d+)\s*s/); if (iv) interval = +iv[1];
+    const b = line.match(/bat\s+(\d+)\s*mV/); if (b) batt = +b[1];
+  }
+  return {rows, interval, batt};
+}
+
+// ---- timing ---------------------------------------------------------------
+function times() {
+  if (!data) return [];
+  const N = data.rows.length;
+  return data.rows.map((r, i) => data.at - (N - 1 - i) * data.interval * 1000);
+}
+const fmtT = t => new Date(t).toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'});
+function fmtSpan(ms) {
+  const h = ms / 3.6e6;
+  return h < 1 ? Math.round(ms / 60000) + ' min' : h < 48 ? h.toFixed(h < 10 ? 1 : 0) + ' h' : (h / 24).toFixed(1) + ' days';
+}
+
+// battery slope in mV per day from the last 7 days with readings
+function battTrend() {
+  const ts = times(); const pts = [];
+  data.rows.forEach((r, i) => { if (r.bat) pts.push([ts[i], r.bat]); });
+  const recent = pts.filter(p => p[0] >= data.at - 7 * 864e5);
+  if (recent.length < 6 || recent[recent.length-1][0] - recent[0][0] < 6 * 3.6e6) return null;
+  const n = recent.length, mx = recent.reduce((s,p)=>s+p[0],0)/n, my = recent.reduce((s,p)=>s+p[1],0)/n;
+  let num = 0, den = 0;
+  for (const [x,y] of recent) { num += (x-mx)*(y-my); den += (x-mx)**2; }
+  return den ? num / den * 864e5 : null;
+}
+
+// ---- render ---------------------------------------------------------------
+function render() {
+  const figs = $('figs');
+  if (!data || !data.rows.length) {
+    figs.innerHTML = '';
+    $('headline').textContent = 'PlantMon';
+    $('sub').textContent = 'Connect to the sensor to load its log.';
+    drawAll(); return;
+  }
+  const rows = data.rows, last = rows[rows.length-1];
+  const lastPct = [...rows].reverse().find(r => r.pct !== 255);
+  const lastBat = data.battNow || ([...rows].reverse().find(r => r.bat) || {}).bat || 0;
+  const pct = lastPct ? lastPct.pct : null;
+  const word = pct == null ? 'not calibrated' : pct < 20 ? 'dry, time to water' : pct < 40 ? 'getting dry' : pct < 80 ? 'moist' : 'wet';
+  $('headline').textContent = pct == null ? 'Soil reading not calibrated' : `Soil is ${word}`;
+  $('sub').textContent = `${rows.length} readings, last loaded ${fmtT(data.at)}`;
+
+  // change over the last 24 h
+  const ts = times(); const dayAgo = data.at - 864e5;
+  const old = rows.find((r, i) => ts[i] >= dayAgo && r.pct !== 255);
+  const d24 = (pct != null && old && old !== lastPct) ? pct - old.pct : null;
+  const slope = battTrend();
+  let life = '–';
+  if (slope != null && slope < -1 && lastBat) life = Math.max(0, (lastBat - 3300) / -slope).toFixed(0) + ' days';
+  else if (slope != null) life = 'steady';
+  const items = [
+    ['m', pct == null ? '–' : pct + ' %', 'moisture now' + (d24 != null ? ` (${d24 > 0 ? '+' : ''}${d24} in 24 h)` : '')],
+    [lastBat && lastBat < 3500 ? 'low' : '', lastBat ? (lastBat/1000).toFixed(2) + ' V' : '–', lastBat && lastBat < 3500 ? 'battery LOW, recharge' : 'battery'],
+    ['', life, slope != null ? `to 3.3 V cutoff (${slope.toFixed(1)} mV/day)` : 'battery life (needs 6 h of data)'],
+    ['', fmtSpan((rows.length - 1) * data.interval * 1000), `logged, one row per ${fmtSpan(data.interval*1000)}`],
+  ];
+  figs.innerHTML = items.map(([c, v, l]) => `<div class="fig ${c}"><b>${v}</b><span>${l}</span></div>`).join('');
+  drawAll();
+}
+
+function drawChart(svg, pts, opt) {
+  const W = svg.clientWidth || 320, H = svg.clientHeight || 220;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const valid = pts.filter(p => p[1] != null);
+  if (valid.length < 1) { svg.innerHTML = `<text x="${W/2}" y="${H/2}" text-anchor="middle">No data yet</text>`; return; }
+  const L = 40, R = 10, T = 10, B = 26;
+  const x0 = valid[0][0], x1 = Math.max(valid[valid.length-1][0], x0 + 1);
+  let [y0, y1] = opt.range(valid.map(p => p[1]));
+  const X = t => L + (t - x0) / (x1 - x0) * (W - L - R);
+  const Y = v => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  let s = '';
+  for (const v of opt.ticks(y0, y1)) s += `<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${opt.fmt(v)}</text>`;
+  for (const [v, lab] of opt.marks || []) if (v > y0 && v < y1) s += `<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--warn)" stroke-dasharray="4 4"/><text x="${W-R}" y="${Y(v)-4}" text-anchor="end" style="fill:var(--warn)">${lab}</text>`;
+  // time labels: start, middle, end
+  const tl = W < 420 ? [x0, x1] : [x0, (x0+x1)/2, x1];
+  tl.forEach((t, i) => s += `<text x="${X(t)}" y="${H-6}" text-anchor="${i==0?'start':i==tl.length-1?'end':'middle'}">${fmtT(t)}</text>`);
+  // line with gaps where values are missing
+  let d = '', pen = false;
+  for (const [t, v] of pts) { if (v == null) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${X(t).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; }
+  if (opt.fill && valid.length > 1) s += `<path d="${d}L${X(valid[valid.length-1][0])},${Y(y0)}L${X(valid[0][0])},${Y(y0)}Z" fill="${opt.color}" opacity=".12"/>`;
+  s += `<path d="${d}" fill="none" stroke="${opt.color}" stroke-width="2.5" stroke-linejoin="round"/>`;
+  const lp = valid[valid.length-1];
+  s += `<circle cx="${X(lp[0])}" cy="${Y(lp[1])}" r="5" fill="${opt.color}"/>`;
+  svg.innerHTML = s;
+}
+
+function drawAll() {
+  const ts = times(), rows = data ? data.rows : [];
+  drawChart($('cM'), rows.map((r, i) => [ts[i], r.pct === 255 ? null : r.pct]), {
+    color: 'var(--water)', fill: true, range: () => [0, 100], ticks: () => [0, 25, 50, 75, 100], fmt: v => v + '%'});
+  drawChart($('cB'), rows.map((r, i) => [ts[i], r.bat ? r.bat / 1000 : null]), {
+    color: 'var(--soil)', marks: [[3.5, 'LOW'], [3.3, 'cutoff']],
+    range: vs => { let a = Math.min(...vs, 3.3) - 0.05, b = Math.max(...vs, 4.2) + 0.02; return [a, b]; },
+    ticks: (a, b) => { const out = []; for (let v = Math.ceil(a*5)/5; v <= b; v = Math.round((v+0.2)*10)/10) out.push(v); return out; },
+    fmt: v => v.toFixed(1)});
+}
+const ro = new ResizeObserver(drawAll); ro.observe($('cM'));
+
+// ---- Bluetooth --------------------------------------------------------------
+function onNotify(e) {
+  buf += dec.decode(e.target.value);
+  let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (line) { log('< ' + line); if (lineHandler) lineHandler(line); }
+  }
+}
+
+// send a command; collect lines until `done(line)` is true or timeout
+function command(ch, done, ms) {
+  return new Promise((resolve, reject) => {
+    const lines = [];
+    const timer = setTimeout(() => { lineHandler = null; reject(new Error('no answer to ' + ch)); }, ms);
+    lineHandler = line => { lines.push(line); if (done(line)) { clearTimeout(timer); lineHandler = null; resolve(lines); } };
+    log('> ' + ch);
+    const w = rxChar.writeValueWithoutResponse ? rxChar.writeValueWithoutResponse(enc.encode(ch)) : rxChar.writeValue(enc.encode(ch));
+    w.catch(err => { clearTimeout(timer); lineHandler = null; reject(err); });
+  });
+}
+
+async function pickDevice() {
+  if (!navigator.bluetooth) throw new Error('This browser has no Web Bluetooth. Use Chrome on Android, or Bluefy on iPhone. Or paste a dump below.');
+  if (!device) {
+    device = await navigator.bluetooth.requestDevice({filters: [{name: 'PlantMon'}, {services: [NUS]}], optionalServices: [NUS]});
+    device.addEventListener('gattserverdisconnected', () => log('# disconnected'));
+  }
+}
+
+// The sensor only listens for 250 ms per wake (or 30 s after RESET),
+// so keep retrying until a connection gets through.
+async function connectWithRetry() {
+  waiting = true; $('stop').hidden = false;
+  const t0 = Date.now(); let tries = 0;
+  try {
+    while (waiting) {
+      tries++;
+      status(`Waiting for PlantMon to wake (try ${tries}, ${Math.round((Date.now()-t0)/1000)} s). Press RESET on the board to connect now.`);
+      try {
+        const server = await device.gatt.connect();
+        const svc = await server.getPrimaryService(NUS);
+        rxChar = await svc.getCharacteristic(RX);
+        txChar = await svc.getCharacteristic(TX);
+        txChar.removeEventListener('characteristicvaluechanged', onNotify);
+        txChar.addEventListener('characteristicvaluechanged', onNotify);
+        await txChar.startNotifications();
+        buf = '';
+        return true;
+      } catch (e) {
+        log('# connect: ' + e.message);
+        try { device.gatt.disconnect(); } catch (_) {}
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    }
+    return false;
+  } finally { waiting = false; $('stop').hidden = true; }
+}
+
+async function run(withDump) {
+  $('connect').disabled = $('battNow').disabled = true;
+  try {
+    await pickDevice();
+    if (!await connectWithRetry()) { status('Stopped.'); return; }
+    status('Connected. Reading battery…');
+    const bl = await command('b', l => /^# bat/.test(l), 8000);
+    const battNow = parseText(bl.join('\n')).batt;
+    if (!withDump) {
+      status(battNow ? `Battery ${(battNow/1000).toFixed(2)} V${battNow < 3500 ? ' (LOW)' : ''}.` : 'Battery: no cell detected.');
+      if (data && battNow) { data.battNow = battNow; save(); render(); }
+    } else {
+      status('Downloading log…');
+      const lines = await command('d', l => l === '# end', 60000);
+      const p = parseText(lines.join('\n'));
+      data = {at: Date.now(), interval: p.interval || 3600, rows: p.rows, battNow};
+      save(); render();
+      status(`Loaded ${p.rows.length} readings.`);
+    }
+  } catch (e) {
+    status(e.name === 'NotFoundError' ? 'No device chosen.' : e.message);
+    log('# ' + e.message);
+  } finally {
+    try { if (device && device.gatt.connected) device.gatt.disconnect(); } catch (_) {}
+    $('connect').disabled = $('battNow').disabled = false;
+  }
+}
+
+$('connect').onclick = () => run(true);
+$('battNow').onclick = () => run(false);
+$('stop').onclick = () => { waiting = false; try { device.gatt.disconnect(); } catch (_) {} };
+
+// ---- paste, sample, export ----------------------------------------------------
+$('doPaste').onclick = () => {
+  const p = parseText($('paste').value);
+  if (!p.rows.length) { status('No rows found in the pasted text.'); return; }
+  const iv = p.interval || Math.max(6, +$('interval').value * 60 || 3600);
+  if (p.interval) $('interval').value = +(p.interval / 60).toFixed(2);
+  data = {at: Date.now(), interval: iv, rows: p.rows, battNow: p.batt};
+  save(); render(); status(`Plotted ${p.rows.length} pasted readings.`);
+};
+$('demo').onclick = () => {
+  const rows = []; let pct = 78, bat = 4150;
+  for (let n = 0; n < 240; n++) {
+    if (n === 140) pct = 82;              // watered
+    pct = Math.max(0, pct - 0.35 + (Math.random() - .5) * 0.8);
+    bat -= 0.9 + Math.random() * 0.4;
+    const p = Math.round(pct);
+    rows.push({n, mv: Math.round(1080 - p * 4.26), pct: p, bat: Math.round(bat / 10) * 10, where: 'f'});
+  }
+  data = {at: Date.now(), interval: 3600, rows, battNow: null, sample: true};
+  render(); status('Showing sample data (not saved). Connect to load real readings.');
+};
+const csv = () => data ? 'time,n,sensor_mV,moisture_pct,battery_mV,stored\n' +
+  times().map((t, i) => { const r = data.rows[i]; return [new Date(t).toISOString(), r.n, r.mv, r.pct === 255 ? '' : r.pct, r.bat || '', r.where].join(','); }).join('\n') : '';
+$('copy').onclick = async () => {
+  if (!data) return status('Nothing to copy yet.');
+  try { await navigator.clipboard.writeText(csv()); status('CSV copied.'); } catch (e) { status('Copy was blocked by the browser.'); }
+};
+$('dl').onclick = () => {
+  if (!data) return status('Nothing to download yet.');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv()], {type: 'text/csv'}));
+  a.download = 'plantmon-' + new Date().toLocaleDateString('sv') + '.csv';
+  a.click(); status('If nothing downloaded, use Copy CSV instead.');
+};
+$('clear').onclick = () => { data = null; try { localStorage.removeItem(KEY); } catch (e) {} render(); status('Saved data cleared.'); };
+
+if (!navigator.bluetooth) {
+  $('pasteBox').open = true;
+  status('Bluetooth is not available in this browser or frame. Paste a dump below, or open this page in Chrome (Android) or Bluefy (iPhone).');
+}
+if (window.top !== window) $('dl').hidden = true;   // framed viewers block downloads
+load(); render();
+}
+</script>
+</body>
+</html>
